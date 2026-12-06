@@ -1833,14 +1833,14 @@ function renderHistory() {
     const history = JSON.parse(localStorage.getItem(CONFIG.storage.historyKey)) || [];
     
     // Capture currently open day tabs before clearing
-    let openDayTexts = null;
+    let openDayKeys = null;
     if (historyContainer.children.length > 0) {
-        openDayTexts = [];
+        openDayKeys = [];
         historyContainer.querySelectorAll('.daily-group').forEach(group => {
-            const headerDiv = group.querySelector('.daily-header div');
+            const dayKeyAttr = group.getAttribute('data-day-key');
             const contentDiv = group.querySelector('div[id^="day-"]');
-            if (headerDiv && contentDiv && contentDiv.style.display !== 'none') {
-                openDayTexts.push(headerDiv.innerText.trim());
+            if (dayKeyAttr && contentDiv && contentDiv.style.display !== 'none') {
+                openDayKeys.push(dayKeyAttr);
             }
         });
     }
@@ -1894,29 +1894,38 @@ function renderHistory() {
         return latestTime || '00:00';
     }
 
+    const today = new Date();
+
     sortedDays.forEach((dayData, dayIndex) => {
-        const dateDisplay = formatDate(dayData.date);
         const d = new Date(dayData.date);
         const dayKey = d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate();
+        const isToday = d.getDate() === today.getDate() && d.getMonth() === today.getMonth() && d.getFullYear() === today.getFullYear();
+        const shortDate = d.toLocaleDateString(currentLang, { month: 'short', day: 'numeric' });
+        const dateHeaderHtml = isToday
+            ? `<div class="daily-date-label" style="display: flex; flex-direction: column; line-height: 1.2;">
+                            <span style="font-size: 1.1rem; font-weight: 600; white-space: nowrap;">${getTranslation('today')}</span>
+                            <span style="font-size: 0.85rem; font-weight: 500; color: var(--text-secondary); white-space: nowrap;">${shortDate}</span>
+                        </div>`
+            : `<div class="daily-date-label" style="font-size: 1.1rem; font-weight: 600; white-space: nowrap;">${shortDate}</div>`;
 
         // Sort sessions inside the day by their actual event times
         dayData.sessions.sort((a, b) => getSessionSortTime(b).localeCompare(getSessionSortTime(a)));
 
-        const isOpen = openDayTexts !== null ? openDayTexts.includes(dateDisplay) : dayIndex === 0;
+        const isOpen = openDayKeys !== null ? openDayKeys.includes(dayKey) : dayIndex === 0;
 
         // Build the HTML for the day
         let dayHtml = `
-            <div class="daily-group glass-card" style="padding: 15px;">
-                <div class="daily-header" style="display: flex; justify-content: space-between; align-items: center; cursor: pointer;" onclick="toggleDay('day-${dayIndex}')">
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        <div style="font-size: 1.1rem; font-weight: 600;">${dateDisplay}</div>
-                        <button class="daily-note-btn" style="position: static; padding: 4px; margin-left: 5px; background: none; border: none; color: var(--text-secondary); cursor: pointer;" onclick="openDailyNoteModal('${dayKey}', event)" aria-label="Añadir nota diaria">
+            <div class="daily-group glass-card" data-day-key="${dayKey}" style="padding: 15px;">
+                <div class="daily-header" style="display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: pointer;" onclick="toggleDay('day-${dayIndex}')">
+                    <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
+                        ${dateHeaderHtml}
+                        <button class="daily-note-btn" style="position: static; padding: 4px; margin-left: 5px; background: none; border: none; color: var(--text-secondary); cursor: pointer; display: flex; align-items: center;" onclick="openDailyNoteModal('${dayKey}', event)" aria-label="Añadir nota diaria">
                             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
                                 <path d="M12 20h9M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
                             </svg>
                         </button>
                     </div>
-                    <div style="display: flex; align-items: center; gap: 15px;">
+                    <div style="display: flex; align-items: center; gap: 15px; flex-shrink: 0;">
                         <div style="display: flex; align-items: center; gap: 5px; color: var(--text-secondary); font-weight: 600;">
                             <span style="font-size: 1.2rem;">🍼</span> ${dayData.totalFeedings}
                         </div>
