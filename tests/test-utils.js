@@ -2,7 +2,10 @@ const fs = require('fs');
 const path = require('path');
 
 function setupDOM() {
-  // Reset mock storage
+  // Reset storage
+  if (typeof window !== 'undefined' && window.localStorage && typeof window.localStorage.clear === 'function') {
+    window.localStorage.clear();
+  }
   let storage = {};
   global.localStorage = {
     getItem: jest.fn(key => storage[key] || null),

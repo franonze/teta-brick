@@ -191,8 +191,9 @@ function loadCurrentState() {
     try {
         const state = JSON.parse(saved);
 
-        leftSeconds = state.leftSeconds || 0;
-        rightSeconds = state.rightSeconds || 0;
+        const maxNurseSeconds = CONFIG.app.maxNurseDurationMinutes * 60;
+        leftSeconds = Math.min(state.leftSeconds || 0, maxNurseSeconds);
+        rightSeconds = Math.min(state.rightSeconds || 0, maxNurseSeconds);
 
         if (state.hourLeft) hourLeft.textContent = state.hourLeft;
         if (state.hourRight) hourRight.textContent = state.hourRight;
@@ -221,35 +222,51 @@ function loadCurrentState() {
         else btnRight.classList.remove('highlight-next');
 
         if (state.leftStartMillis) {
-            btnLeft.innerHTML = svgPause;
             leftStartMillis = state.leftStartMillis;
-            leftTimerInterval = setInterval(() => {
-                leftSeconds = Math.floor((Date.now() - leftStartMillis) / 1000);
-                if (leftSeconds >= CONFIG.app.maxNurseDurationMinutes * 60) {
-                    leftSeconds = CONFIG.app.maxNurseDurationMinutes * 60;
-                    pauseLeftTimer();
-                }
+            leftSeconds = Math.floor((Date.now() - leftStartMillis) / 1000);
+            if (leftSeconds >= maxNurseSeconds) {
+                leftSeconds = maxNurseSeconds;
                 timeLeft.textContent = formatTime(leftSeconds);
                 saveCurrentState();
-            }, 1000);
+            } else {
+                btnLeft.innerHTML = svgPause;
+                timeLeft.textContent = leftSeconds < 0 ? '00:00' : formatTime(leftSeconds);
+                leftTimerInterval = setInterval(() => {
+                    leftSeconds = Math.floor((Date.now() - leftStartMillis) / 1000);
+                    if (leftSeconds >= maxNurseSeconds) {
+                        leftSeconds = maxNurseSeconds;
+                        pauseLeftTimer();
+                    }
+                    timeLeft.textContent = leftSeconds < 0 ? '00:00' : formatTime(leftSeconds);
+                    saveCurrentState();
+                }, 1000);
+            }
         } else {
-            timeLeft.textContent = formatTime(leftSeconds);
+            timeLeft.textContent = leftSeconds < 0 ? '00:00' : formatTime(leftSeconds);
         }
 
         if (state.rightStartMillis) {
-            btnRight.innerHTML = svgPause;
             rightStartMillis = state.rightStartMillis;
-            rightTimerInterval = setInterval(() => {
-                rightSeconds = Math.floor((Date.now() - rightStartMillis) / 1000);
-                if (rightSeconds >= CONFIG.app.maxNurseDurationMinutes * 60) {
-                    rightSeconds = CONFIG.app.maxNurseDurationMinutes * 60;
-                    pauseRightTimer();
-                }
+            rightSeconds = Math.floor((Date.now() - rightStartMillis) / 1000);
+            if (rightSeconds >= maxNurseSeconds) {
+                rightSeconds = maxNurseSeconds;
                 timeRight.textContent = formatTime(rightSeconds);
                 saveCurrentState();
-            }, 1000);
+            } else {
+                btnRight.innerHTML = svgPause;
+                timeRight.textContent = rightSeconds < 0 ? '00:00' : formatTime(rightSeconds);
+                rightTimerInterval = setInterval(() => {
+                    rightSeconds = Math.floor((Date.now() - rightStartMillis) / 1000);
+                    if (rightSeconds >= maxNurseSeconds) {
+                        rightSeconds = maxNurseSeconds;
+                        pauseRightTimer();
+                    }
+                    timeRight.textContent = rightSeconds < 0 ? '00:00' : formatTime(rightSeconds);
+                    saveCurrentState();
+                }, 1000);
+            }
         } else {
-            timeRight.textContent = formatTime(rightSeconds);
+            timeRight.textContent = rightSeconds < 0 ? '00:00' : formatTime(rightSeconds);
         }
 
         updateNextFeedingTime();
@@ -614,12 +631,20 @@ btnLeft.addEventListener('click', () => {
 
         updateNextFeedingTime(); // Update calculation based on new start time
 
+        const maxNurseSeconds = CONFIG.app.maxNurseDurationMinutes * 60;
+        if (leftSeconds >= maxNurseSeconds) {
+            leftSeconds = maxNurseSeconds;
+            timeLeft.textContent = formatTime(leftSeconds);
+            saveCurrentState();
+            return;
+        }
+
         btnLeft.innerHTML = svgPause;
         leftStartMillis = Date.now() - leftSeconds * 1000;
         leftTimerInterval = setInterval(() => {
             leftSeconds = Math.floor((Date.now() - leftStartMillis) / 1000);
-            if (leftSeconds >= CONFIG.app.maxNurseDurationMinutes * 60) {
-                leftSeconds = CONFIG.app.maxNurseDurationMinutes * 60;
+            if (leftSeconds >= maxNurseSeconds) {
+                leftSeconds = maxNurseSeconds;
                 pauseLeftTimer();
             }
             timeLeft.textContent = leftSeconds < 0 ? '00:00' : formatTime(leftSeconds);
@@ -687,12 +712,20 @@ btnRight.addEventListener('click', () => {
 
         updateNextFeedingTime(); // Update calculation based on new start time
 
+        const maxNurseSeconds = CONFIG.app.maxNurseDurationMinutes * 60;
+        if (rightSeconds >= maxNurseSeconds) {
+            rightSeconds = maxNurseSeconds;
+            timeRight.textContent = formatTime(rightSeconds);
+            saveCurrentState();
+            return;
+        }
+
         btnRight.innerHTML = svgPause;
         rightStartMillis = Date.now() - rightSeconds * 1000;
         rightTimerInterval = setInterval(() => {
             rightSeconds = Math.floor((Date.now() - rightStartMillis) / 1000);
-            if (rightSeconds >= CONFIG.app.maxNurseDurationMinutes * 60) {
-                rightSeconds = CONFIG.app.maxNurseDurationMinutes * 60;
+            if (rightSeconds >= maxNurseSeconds) {
+                rightSeconds = maxNurseSeconds;
                 pauseRightTimer();
             }
             timeRight.textContent = rightSeconds < 0 ? '00:00' : formatTime(rightSeconds);
@@ -1342,15 +1375,16 @@ btnRegistrar.addEventListener('click', () => {
         };
     }
 
+    const maxNurseSeconds = CONFIG.app.maxNurseDurationMinutes * 60;
     let sessionData = {
         date: baseDate.toISOString(),
         left: {
-            durationSeconds: leftSeconds,
+            durationSeconds: Math.min(Math.max(0, leftSeconds), maxNurseSeconds),
             startTime: (isPechoActive && hourLeft.textContent !== '--:--') ? hourLeft.textContent : null,
             note: (isPechoActive && pendingNotes.breast_left) ? pendingNotes.breast_left : ''
         },
         right: {
-            durationSeconds: rightSeconds,
+            durationSeconds: Math.min(Math.max(0, rightSeconds), maxNurseSeconds),
             startTime: (isPechoActive && hourRight.textContent !== '--:--') ? hourRight.textContent : null,
             note: (isPechoActive && pendingNotes.breast_right) ? pendingNotes.breast_right : ''
         },
@@ -2316,6 +2350,9 @@ if (eventType) {
             editDurationContainer.style.display = 'flex';
             document.querySelector('#edit-duration-container .sub-label').textContent = getTranslation('duration_mins');
             editDuration.placeholder = getTranslation('min_placeholder') || 'Min';
+            if (editDuration.value !== '' && parseInt(editDuration.value) > CONFIG.app.maxNurseDurationMinutes) {
+                editDuration.value = CONFIG.app.maxNurseDurationMinutes;
+            }
         } else if (val === 'bottle') {
             editDurationContainer.style.display = 'flex';
             document.querySelector('#edit-duration-container .sub-label').textContent = getTranslation('amount') + ' (mL)';
@@ -2430,6 +2467,9 @@ btnEditSave.addEventListener('click', () => {
         let newSession = { date: now.toISOString() };
 
         let dur = parseInt(editDuration.value) || 0;
+        if (type === 'left' || type === 'right') {
+            dur = Math.min(Math.max(0, dur), CONFIG.app.maxNurseDurationMinutes);
+        }
         if (type === 'left') newSession.left = { startTime: newTime, durationSeconds: dur * 60, note: noteVal };
         else if (type === 'right') newSession.right = { startTime: newTime, durationSeconds: dur * 60, note: noteVal };
         else if (type === 'bottle') newSession.bottle = { startTime: newTime, ml: dur, note: noteVal };
@@ -2486,6 +2526,9 @@ btnEditSave.addEventListener('click', () => {
     
     // Overlap Check
     let dur = parseInt(editDuration.value) || 0;
+    if (targetKey === 'left' || targetKey === 'right') {
+        dur = Math.min(Math.max(0, dur), CONFIG.app.maxNurseDurationMinutes);
+    }
     if (checkOverlap(history, currentEditId, currentEditKey, targetKey, newTime, (targetKey === 'left' || targetKey === 'right' || targetKey === 'sleep') ? dur * 60 : 0, d)) {
         alert(getTranslation('error_overlap'));
         return;
@@ -2686,14 +2729,27 @@ modalSave.addEventListener('click', () => {
                 else if (diffMins < -12 * 60) diffMins += 24 * 60;
 
                 const diffSeconds = diffMins * 60;
+                const maxNurseSeconds = CONFIG.app.maxNurseDurationMinutes * 60;
 
-                if (currentTargetId === 'hour-left' && leftSeconds !== 0) {
+                if (currentTargetId === 'hour-left' && (leftSeconds !== 0 || leftTimerInterval)) {
                     leftSeconds -= diffSeconds;
-                    if (leftStartMillis) leftStartMillis += diffSeconds * 1000;
+                    if (leftSeconds >= maxNurseSeconds) {
+                        leftSeconds = maxNurseSeconds;
+                        if (leftStartMillis) leftStartMillis = Date.now() - leftSeconds * 1000;
+                        pauseLeftTimer();
+                    } else if (leftStartMillis) {
+                        leftStartMillis += diffSeconds * 1000;
+                    }
                     timeLeft.textContent = leftSeconds < 0 ? '00:00' : formatTime(leftSeconds);
-                } else if (currentTargetId === 'hour-right' && rightSeconds !== 0) {
+                } else if (currentTargetId === 'hour-right' && (rightSeconds !== 0 || rightTimerInterval)) {
                     rightSeconds -= diffSeconds;
-                    if (rightStartMillis) rightStartMillis += diffSeconds * 1000;
+                    if (rightSeconds >= maxNurseSeconds) {
+                        rightSeconds = maxNurseSeconds;
+                        if (rightStartMillis) rightStartMillis = Date.now() - rightSeconds * 1000;
+                        pauseRightTimer();
+                    } else if (rightStartMillis) {
+                        rightStartMillis += diffSeconds * 1000;
+                    }
                     timeRight.textContent = rightSeconds < 0 ? '00:00' : formatTime(rightSeconds);
                 }
             }
