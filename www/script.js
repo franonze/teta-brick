@@ -52,9 +52,48 @@ function addHoursToTime(baseDate, hoursToAdd) {
     return formatHHMM(futureTime);
 }
 
-function getDiffSeconds(timeStr) {
+function formatLocalDateKey(date) {
+    const y = date.getFullYear();
+    const m = (date.getMonth() + 1).toString().padStart(2, '0');
+    const d = date.getDate().toString().padStart(2, '0');
+    return `${y}-${m}-${d}`;
+}
+
+function shiftDateKey(dateKey, deltaDays) {
+    const [y, m, d] = dateKey.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    dt.setDate(dt.getDate() + deltaDays);
+    return formatLocalDateKey(dt);
+}
+
+function inferDateKeyForTime(timeStr) {
+    const now = new Date();
+    if (!timeStr || timeStr === '--:--') return formatLocalDateKey(now);
+    const [h] = timeStr.split(':').map(Number);
+    if (h > now.getHours() + 12) {
+        now.setDate(now.getDate() - 1);
+    }
+    return formatLocalDateKey(now);
+}
+
+function buildDateFromDayAndTime(dateKey, timeStr) {
+    const key = dateKey || inferDateKeyForTime(timeStr);
+    const [y, mo, d] = key.split('-').map(Number);
+    const dt = new Date(y, mo - 1, d, 0, 0, 0, 0);
+    if (timeStr && timeStr !== '--:--' && timeStr.includes(':')) {
+        const [h, m] = timeStr.split(':').map(Number);
+        dt.setHours(h, m, 0, 0);
+    }
+    return dt;
+}
+
+function getDiffSeconds(timeStr, dateKey = null) {
     if (timeStr === '--:--') return 0;
     const now = new Date();
+    if (dateKey) {
+        const manualDate = buildDateFromDayAndTime(dateKey, timeStr);
+        return Math.floor((now.getTime() - manualDate.getTime()) / 1000);
+    }
     const [h, m] = timeStr.split(':').map(Number);
     const manualDate = new Date();
     manualDate.setHours(h, m, 0, 0);
@@ -70,9 +109,11 @@ function getDiffSeconds(timeStr) {
 let leftTimerInterval = null;
 let leftSeconds = 0;
 let leftStartMillis = null;
+let leftStartDate = null; // Stores YYYY-MM-DD of left breast start
 let rightTimerInterval = null;
 let rightSeconds = 0;
 let rightStartMillis = null;
+let rightStartDate = null; // Stores YYYY-MM-DD of right breast start
 let lastFeedingStartTime = null; // Stores the Date of the last play press
 let countdownBaseTime = null; // Used for next feeding timer so it persists across sessions
 let currentNotifId = 1;
@@ -164,8 +205,10 @@ function saveCurrentState() {
     const state = {
         leftSeconds,
         leftStartMillis: leftTimerInterval ? leftStartMillis : null,
+        leftStartDate,
         rightSeconds,
         rightStartMillis: rightTimerInterval ? rightStartMillis : null,
+        rightStartDate,
         hourLeft: hourLeft.textContent,
         hourRight: hourRight.textContent,
         timeDiaper: timeDiaper.textContent,
@@ -197,6 +240,10 @@ function loadCurrentState() {
 
         if (state.hourLeft) hourLeft.textContent = state.hourLeft;
         if (state.hourRight) hourRight.textContent = state.hourRight;
+        leftStartDate = state.leftStartDate || (state.leftStartMillis ? formatLocalDateKey(new Date(state.leftStartMillis)) : null);
+        rightStartDate = state.rightStartDate || (state.rightStartMillis ? formatLocalDateKey(new Date(state.rightStartMillis)) : null);
+        if (hourLeft.textContent === '--:--') leftStartDate = null;
+        if (hourRight.textContent === '--:--') rightStartDate = null;
         if (state.timeDiaper) timeDiaper.textContent = state.timeDiaper;
         if (state.timeSleepStart) timeSleepStart.textContent = state.timeSleepStart;
         if (state.timeSleepEnd) timeSleepEnd.textContent = state.timeSleepEnd;
@@ -283,7 +330,7 @@ window.addEventListener('beforeunload', saveCurrentState);
 // Future time checker loop
 setInterval(() => {
     if (hourLeft.textContent !== '--:--') {
-        const diff = getDiffSeconds(hourLeft.textContent);
+        const diff = getDiffSeconds(hourLeft.textContent, leftStartDate);
         if (diff < 0) {
             hourLeft.parentElement.classList.add('future-time');
             if (!leftTimerInterval && leftSeconds <= 0) timeLeft.textContent = '00:00';
@@ -295,7 +342,7 @@ setInterval(() => {
     }
 
     if (hourRight.textContent !== '--:--') {
-        const diff = getDiffSeconds(hourRight.textContent);
+        const diff = getDiffSeconds(hourRight.textContent, rightStartDate);
         if (diff < 0) {
             hourRight.parentElement.classList.add('future-time');
             if (!rightTimerInterval && rightSeconds <= 0) timeRight.textContent = '00:00';
@@ -552,6 +599,7 @@ function pauseLeftTimer(isSwap = false) {
             leftSeconds = 0;
             timeLeft.textContent = '00:00';
             hourLeft.textContent = '--:--';
+            leftStartDate = null;
         }
         saveCurrentState();
     }
@@ -567,6 +615,7 @@ function pauseRightTimer(isSwap = false) {
             rightSeconds = 0;
             timeRight.textContent = '00:00';
             hourRight.textContent = '--:--';
+            rightStartDate = null;
         }
         saveCurrentState();
     }
@@ -578,6 +627,7 @@ btnLeft.addEventListener('click', () => {
     if (appSettings.trackDurationQuantity === false) {
         const now = new Date();
         hourLeft.textContent = formatHHMM(now);
+        leftStartDate = formatLocalDateKey(now);
         leftStartMillis = now.getTime();
         leftSeconds = 0;
         const hr = document.getElementById('hour-right').textContent;
@@ -606,26 +656,28 @@ btnLeft.addEventListener('click', () => {
         }
 
         const now = new Date();
+        const isStaleFeeding = lastFeedingStartTime && (now.getTime() - lastFeedingStartTime.getTime()) > 12 * 60 * 60 * 1000;
         if (hourLeft.textContent === '--:--') {
             hourLeft.textContent = formatHHMM(now);
-            if (!lastFeedingStartTime) {
+            leftStartDate = formatLocalDateKey(now);
+            if (!lastFeedingStartTime || isStaleFeeding) {
                 lastFeedingStartTime = now;
                 if (appSettings.autoNextFeeding !== false) countdownBaseTime = now;
             }
         } else if (leftSeconds <= 0) {
-            leftSeconds = getDiffSeconds(hourLeft.textContent);
+            if (!leftStartDate) leftStartDate = inferDateKeyForTime(hourLeft.textContent);
+            leftSeconds = getDiffSeconds(hourLeft.textContent, leftStartDate);
 
-            if (!lastFeedingStartTime) {
-                const [h, m] = hourLeft.textContent.split(':');
-                const manualDate = new Date();
-                manualDate.setHours(parseInt(h, 10), parseInt(m, 10), 0, 0);
+            if (!lastFeedingStartTime || isStaleFeeding) {
+                const manualDate = buildDateFromDayAndTime(leftStartDate, hourLeft.textContent);
                 lastFeedingStartTime = manualDate;
                 if (appSettings.autoNextFeeding !== false) countdownBaseTime = manualDate;
             }
         } else {
-            if (!lastFeedingStartTime) {
+            if (!leftStartDate) leftStartDate = inferDateKeyForTime(hourLeft.textContent);
+            if (!lastFeedingStartTime || isStaleFeeding) {
                 lastFeedingStartTime = now;
-                countdownBaseTime = now;
+                if (appSettings.autoNextFeeding !== false) countdownBaseTime = now;
             }
         }
 
@@ -659,6 +711,7 @@ btnRight.addEventListener('click', () => {
     if (appSettings.trackDurationQuantity === false) {
         const now = new Date();
         hourRight.textContent = formatHHMM(now);
+        rightStartDate = formatLocalDateKey(now);
         rightStartMillis = now.getTime();
         rightSeconds = 0;
         const hl = document.getElementById('hour-left').textContent;
@@ -687,26 +740,28 @@ btnRight.addEventListener('click', () => {
         }
 
         const now = new Date();
+        const isStaleFeeding = lastFeedingStartTime && (now.getTime() - lastFeedingStartTime.getTime()) > 12 * 60 * 60 * 1000;
         if (hourRight.textContent === '--:--') {
             hourRight.textContent = formatHHMM(now);
-            if (!lastFeedingStartTime) {
+            rightStartDate = formatLocalDateKey(now);
+            if (!lastFeedingStartTime || isStaleFeeding) {
                 lastFeedingStartTime = now;
                 if (appSettings.autoNextFeeding !== false) countdownBaseTime = now;
             }
         } else if (rightSeconds <= 0) {
-            rightSeconds = getDiffSeconds(hourRight.textContent);
+            if (!rightStartDate) rightStartDate = inferDateKeyForTime(hourRight.textContent);
+            rightSeconds = getDiffSeconds(hourRight.textContent, rightStartDate);
 
-            if (!lastFeedingStartTime) {
-                const [h, m] = hourRight.textContent.split(':');
-                const manualDate = new Date();
-                manualDate.setHours(parseInt(h, 10), parseInt(m, 10), 0, 0);
+            if (!lastFeedingStartTime || isStaleFeeding) {
+                const manualDate = buildDateFromDayAndTime(rightStartDate, hourRight.textContent);
                 lastFeedingStartTime = manualDate;
                 if (appSettings.autoNextFeeding !== false) countdownBaseTime = manualDate;
             }
         } else {
-            if (!lastFeedingStartTime) {
+            if (!rightStartDate) rightStartDate = inferDateKeyForTime(hourRight.textContent);
+            if (!lastFeedingStartTime || isStaleFeeding) {
                 lastFeedingStartTime = now;
-                countdownBaseTime = now;
+                if (appSettings.autoNextFeeding !== false) countdownBaseTime = now;
             }
         }
 
@@ -739,6 +794,7 @@ window.resetLeft = function(e) {
     if (e) e.stopPropagation();
     pauseLeftTimer();
     leftSeconds = 0;
+    leftStartDate = null;
     timeLeft.textContent = '00:00';
     hourLeft.textContent = '--:--';
 
@@ -756,6 +812,7 @@ window.resetRight = function(e) {
     if (e) e.stopPropagation();
     pauseRightTimer();
     rightSeconds = 0;
+    rightStartDate = null;
     timeRight.textContent = '00:00';
     hourRight.textContent = '--:--';
 
@@ -786,10 +843,14 @@ btnSwap.addEventListener('click', () => {
     timeLeft.textContent = leftSeconds < 0 ? '00:00' : formatTime(leftSeconds);
     timeRight.textContent = rightSeconds < 0 ? '00:00' : formatTime(rightSeconds);
 
-    // Swap hours
+    // Swap hours and start dates
     const tempHour = hourLeft.textContent;
     hourLeft.textContent = hourRight.textContent;
     hourRight.textContent = tempHour;
+
+    const tempDate = leftStartDate;
+    leftStartDate = rightStartDate;
+    rightStartDate = tempDate;
 
     // Resume appropriately
     if (leftWasPlaying) {
@@ -1344,26 +1405,11 @@ function proceedToStep3(state, sessionDataOverride = null) {
 }
 // Registrar Session
 btnRegistrar.addEventListener('click', () => {
-    let baseDate = new Date();
-    
-    let earliestTimeStr = '23:59';
-    if (hourLeft.textContent !== '--:--' && hourLeft.textContent < earliestTimeStr) earliestTimeStr = hourLeft.textContent;
-    if (hourRight.textContent !== '--:--' && hourRight.textContent < earliestTimeStr) earliestTimeStr = hourRight.textContent;
-    const hbEl = document.getElementById('hour-bottle');
-    if (hbEl && hbEl.textContent !== '--:--' && hbEl.textContent < earliestTimeStr) earliestTimeStr = hbEl.textContent;
-
-    if (earliestTimeStr !== '23:59') {
-        const [eh] = earliestTimeStr.split(':').map(Number);
-        const currH = baseDate.getHours();
-        if (eh > currH + 12) {
-            baseDate.setDate(baseDate.getDate() - 1);
-        }
-    }
-
+    const now = new Date();
     const activeViewId = document.querySelector('.view.active') ? document.querySelector('.view.active').id : 'view-pecho';
     const isPechoActive = activeViewId === 'view-pecho';
     const isBiberonActive = activeViewId === 'view-biberon';
-    
+
     const sleepStartText = timeSleepStart.textContent !== '--:--' ? timeSleepStart.textContent : null;
     const sleepEndText = timeSleepEnd.textContent !== '--:--' ? timeSleepEnd.textContent : null;
     let sleepObj = null;
@@ -1375,25 +1421,58 @@ btnRegistrar.addEventListener('click', () => {
         };
     }
 
+    const leftActive = isPechoActive && hourLeft.textContent !== '--:--';
+    const rightActive = isPechoActive && hourRight.textContent !== '--:--';
+    const bottleActive = isBiberonActive && hourBottle.textContent !== '--:--';
+    const diaperActive = timeDiaper.textContent !== '--:--';
+    const sleepActive = sleepObj !== null;
+
+    const leftDateKey = leftActive ? (leftStartDate || inferDateKeyForTime(hourLeft.textContent)) : null;
+    const rightDateKey = rightActive ? (rightStartDate || inferDateKeyForTime(hourRight.textContent)) : null;
+
+    let baseDate = new Date(now);
+    if (bottleActive || diaperActive || sleepActive) {
+        let earliestOther = '23:59';
+        if (bottleActive && hourBottle.textContent < earliestOther) earliestOther = hourBottle.textContent;
+        if (earliestOther !== '23:59') {
+            const [eh] = earliestOther.split(':').map(Number);
+            if (eh > baseDate.getHours() + 12) {
+                baseDate.setDate(baseDate.getDate() - 1);
+            }
+        }
+    } else if (leftActive && rightActive) {
+        const primaryKey = leftDateKey >= rightDateKey ? leftDateKey : rightDateKey;
+        const primaryTime = (leftDateKey === rightDateKey)
+            ? (hourLeft.textContent < hourRight.textContent ? hourLeft.textContent : hourRight.textContent)
+            : (primaryKey === leftDateKey ? hourLeft.textContent : hourRight.textContent);
+        baseDate = buildDateFromDayAndTime(primaryKey, primaryTime);
+    } else if (leftActive) {
+        baseDate = buildDateFromDayAndTime(leftDateKey, hourLeft.textContent);
+    } else if (rightActive) {
+        baseDate = buildDateFromDayAndTime(rightDateKey, hourRight.textContent);
+    }
+
     const maxNurseSeconds = CONFIG.app.maxNurseDurationMinutes * 60;
     let sessionData = {
         date: baseDate.toISOString(),
+        leftDateKey,
+        rightDateKey,
         left: {
             durationSeconds: Math.min(Math.max(0, leftSeconds), maxNurseSeconds),
-            startTime: (isPechoActive && hourLeft.textContent !== '--:--') ? hourLeft.textContent : null,
+            startTime: leftActive ? hourLeft.textContent : null,
             note: (isPechoActive && pendingNotes.breast_left) ? pendingNotes.breast_left : ''
         },
         right: {
             durationSeconds: Math.min(Math.max(0, rightSeconds), maxNurseSeconds),
-            startTime: (isPechoActive && hourRight.textContent !== '--:--') ? hourRight.textContent : null,
+            startTime: rightActive ? hourRight.textContent : null,
             note: (isPechoActive && pendingNotes.breast_right) ? pendingNotes.breast_right : ''
         },
         bottle: {
             ml: bottleMl,
-            startTime: (isBiberonActive && hourBottle.textContent !== '--:--') ? hourBottle.textContent : null,
+            startTime: bottleActive ? hourBottle.textContent : null,
             note: (isBiberonActive && pendingNotes.bottle) ? pendingNotes.bottle : ''
         },
-        diapers: (timeDiaper.textContent !== '--:--') ? { time: timeDiaper.textContent, note: pendingNotes.diaper || '' } : null,
+        diapers: diaperActive ? { time: timeDiaper.textContent, note: pendingNotes.diaper || '' } : null,
         sleep: sleepObj
     };
 
@@ -1409,26 +1488,28 @@ btnRegistrar.addEventListener('click', () => {
     }
 
     const history = JSON.parse(localStorage.getItem(CONFIG.storage.historyKey)) || [];
+    const leftCompareDate = leftDateKey ? buildDateFromDayAndTime(leftDateKey, sessionData.left.startTime) : baseDate;
+    const rightCompareDate = rightDateKey ? buildDateFromDayAndTime(rightDateKey, sessionData.right.startTime) : baseDate;
 
     // Early overlap check to filter out conflicting events
     let overlapErrors = [];
     if (sessionData.left && sessionData.left.startTime) {
-        if (checkOverlap(history, null, null, 'left', sessionData.left.startTime, sessionData.left.durationSeconds, baseDate)) {
+        if (checkOverlap(history, null, null, 'left', sessionData.left.startTime, sessionData.left.durationSeconds, leftCompareDate)) {
             overlapErrors.push('left');
             sessionData.left.startTime = null;
         }
     }
     if (sessionData.right && sessionData.right.startTime) {
         let isOverlap = false;
-        if (checkOverlap(history, null, null, 'right', sessionData.right.startTime, sessionData.right.durationSeconds, baseDate)) isOverlap = true;
+        if (checkOverlap(history, null, null, 'right', sessionData.right.startTime, sessionData.right.durationSeconds, rightCompareDate)) isOverlap = true;
         if (sessionData.left && sessionData.left.startTime) {
-            const s1 = new Date(baseDate);
+            const s1 = new Date(rightCompareDate);
             const [h1, m1] = sessionData.right.startTime.split(':').map(Number);
             s1.setHours(h1, m1, 0, 0);
             const end1 = new Date(s1.getTime() + sessionData.right.durationSeconds * 1000);
             end1.setSeconds(0, 0);
             
-            const s2 = new Date(baseDate);
+            const s2 = new Date(leftCompareDate);
             const [h2, m2] = sessionData.left.startTime.split(':').map(Number);
             s2.setHours(h2, m2, 0, 0);
             const end2 = new Date(s2.getTime() + sessionData.left.durationSeconds * 1000);
@@ -1502,9 +1583,10 @@ btnRegistrar.addEventListener('click', () => {
             if (lastRecord.bottle && lastRecord.bottle.startTime && lastRecord.bottle.startTime < lastEarliestStr) lastEarliestStr = lastRecord.bottle.startTime;
             if (lastRecord.sleep && lastRecord.sleep.startTime && lastRecord.sleep.startTime < lastEarliestStr) lastEarliestStr = lastRecord.sleep.startTime;
 
+            const primaryDateKey = formatLocalDateKey(new Date(sessionData.date));
             let currEarliestStr = '23:59';
-            if (sessionData.left.startTime && sessionData.left.startTime < currEarliestStr) currEarliestStr = sessionData.left.startTime;
-            if (sessionData.right.startTime && sessionData.right.startTime < currEarliestStr) currEarliestStr = sessionData.right.startTime;
+            if (sessionData.left.startTime && (!sessionData.leftDateKey || sessionData.leftDateKey === primaryDateKey) && sessionData.left.startTime < currEarliestStr) currEarliestStr = sessionData.left.startTime;
+            if (sessionData.right.startTime && (!sessionData.rightDateKey || sessionData.rightDateKey === primaryDateKey) && sessionData.right.startTime < currEarliestStr) currEarliestStr = sessionData.right.startTime;
             if (sessionData.bottle.startTime && sessionData.bottle.startTime < currEarliestStr) currEarliestStr = sessionData.bottle.startTime;
             if (sessionData.sleep && sessionData.sleep.startTime && sessionData.sleep.startTime < currEarliestStr) currEarliestStr = sessionData.sleep.startTime;
 
@@ -1585,51 +1667,94 @@ btnRegistrar.addEventListener('click', () => {
 
 function saveAndResetSession(sessionData, merge, overlapErrors = []) {
     const history = JSON.parse(localStorage.getItem(CONFIG.storage.historyKey)) || [];
+    const primaryDateKey = formatLocalDateKey(new Date(sessionData.date));
+    const separateByDay = {};
 
-    if (merge && history.length > 0) {
-        let lastRecord = history[history.length - 1];
+    const primaryLeft = (sessionData.left && sessionData.left.startTime)
+        ? ((!sessionData.leftDateKey || sessionData.leftDateKey === primaryDateKey) ? sessionData.left : null)
+        : null;
+    if (sessionData.left && sessionData.left.startTime && !primaryLeft) {
+        const key = sessionData.leftDateKey;
+        if (!separateByDay[key]) {
+            separateByDay[key] = { date: buildDateFromDayAndTime(key, sessionData.left.startTime).toISOString() };
+        }
+        separateByDay[key].left = sessionData.left;
+    }
 
-        if (sessionData.left && sessionData.left.durationSeconds > 0) {
-            if (!lastRecord.left) lastRecord.left = {};
-            lastRecord.left.durationSeconds = (lastRecord.left.durationSeconds || 0) + sessionData.left.durationSeconds;
-            if (!lastRecord.left.startTime && sessionData.left.startTime) {
-                lastRecord.left.startTime = sessionData.left.startTime;
+    const primaryRight = (sessionData.right && sessionData.right.startTime)
+        ? ((!sessionData.rightDateKey || sessionData.rightDateKey === primaryDateKey) ? sessionData.right : null)
+        : null;
+    if (sessionData.right && sessionData.right.startTime && !primaryRight) {
+        const key = sessionData.rightDateKey;
+        if (!separateByDay[key]) {
+            separateByDay[key] = { date: buildDateFromDayAndTime(key, sessionData.right.startTime).toISOString() };
+        }
+        separateByDay[key].right = sessionData.right;
+    }
+
+    const hasPrimaryEvents = !!(
+        primaryLeft ||
+        primaryRight ||
+        (sessionData.bottle && sessionData.bottle.startTime) ||
+        sessionData.diapers ||
+        (sessionData.sleep && sessionData.sleep.startTime)
+    );
+
+    if (hasPrimaryEvents) {
+        if (merge && history.length > 0) {
+            let lastRecord = history[history.length - 1];
+
+            if (primaryLeft && primaryLeft.durationSeconds > 0) {
+                if (!lastRecord.left) lastRecord.left = {};
+                lastRecord.left.durationSeconds = (lastRecord.left.durationSeconds || 0) + primaryLeft.durationSeconds;
+                if (!lastRecord.left.startTime && primaryLeft.startTime) {
+                    lastRecord.left.startTime = primaryLeft.startTime;
+                }
             }
-        }
 
-        if (sessionData.right && sessionData.right.durationSeconds > 0) {
-            if (!lastRecord.right) lastRecord.right = {};
-            lastRecord.right.durationSeconds = (lastRecord.right.durationSeconds || 0) + sessionData.right.durationSeconds;
-            if (!lastRecord.right.startTime && sessionData.right.startTime) {
-                lastRecord.right.startTime = sessionData.right.startTime;
+            if (primaryRight && primaryRight.durationSeconds > 0) {
+                if (!lastRecord.right) lastRecord.right = {};
+                lastRecord.right.durationSeconds = (lastRecord.right.durationSeconds || 0) + primaryRight.durationSeconds;
+                if (!lastRecord.right.startTime && primaryRight.startTime) {
+                    lastRecord.right.startTime = primaryRight.startTime;
+                }
             }
-        }
 
-        if (sessionData.bottle && sessionData.bottle.ml > 0) {
-            lastRecord.bottle = lastRecord.bottle || { ml: 0, startTime: null };
-            lastRecord.bottle.ml += sessionData.bottle.ml;
-            if (!lastRecord.bottle.startTime && sessionData.bottle.startTime) {
-                lastRecord.bottle.startTime = sessionData.bottle.startTime;
+            if (sessionData.bottle && sessionData.bottle.ml > 0) {
+                lastRecord.bottle = lastRecord.bottle || { ml: 0, startTime: null };
+                lastRecord.bottle.ml += sessionData.bottle.ml;
+                if (!lastRecord.bottle.startTime && sessionData.bottle.startTime) {
+                    lastRecord.bottle.startTime = sessionData.bottle.startTime;
+                }
             }
-        }
 
-        if (sessionData.diapers) {
-            lastRecord.diapers = sessionData.diapers;
-        }
+            if (sessionData.diapers) {
+                lastRecord.diapers = sessionData.diapers;
+            }
 
-        if (sessionData.sleep) {
-            lastRecord.sleep = sessionData.sleep;
-        }
+            if (sessionData.sleep) {
+                lastRecord.sleep = sessionData.sleep;
+            }
 
-        history[history.length - 1] = lastRecord;
-    } else {
-        const newSession = { date: sessionData.date };
-        if (sessionData.left && sessionData.left.startTime) newSession.left = sessionData.left;
-        if (sessionData.right && sessionData.right.startTime) newSession.right = sessionData.right;
-        if (sessionData.bottle && sessionData.bottle.startTime) newSession.bottle = sessionData.bottle;
-        if (sessionData.diapers) newSession.diapers = sessionData.diapers;
-        if (sessionData.sleep && sessionData.sleep.startTime) newSession.sleep = sessionData.sleep;
-        history.push(newSession);
+            history[history.length - 1] = lastRecord;
+        } else {
+            const newSession = { date: sessionData.date };
+            if (primaryLeft) newSession.left = primaryLeft;
+            if (primaryRight) newSession.right = primaryRight;
+            if (sessionData.bottle && sessionData.bottle.startTime) newSession.bottle = sessionData.bottle;
+            if (sessionData.diapers) newSession.diapers = sessionData.diapers;
+            if (sessionData.sleep && sessionData.sleep.startTime) newSession.sleep = sessionData.sleep;
+            history.push(newSession);
+        }
+    }
+
+    const separateSessions = Object.values(separateByDay);
+    if (separateSessions.length > 0) {
+        separateSessions.forEach(s => history.push(s));
+        deduplicateHistoryDates(history);
+        history.sort((a, b) => new Date(a.date) - new Date(b.date));
+    } else if (hasPrimaryEvents) {
+        deduplicateHistoryDates(history);
     }
 
     pendingNotes.breast_left = '';
@@ -1657,6 +1782,8 @@ function saveAndResetSession(sessionData, merge, overlapErrors = []) {
     pauseRightTimer();
     leftSeconds = 0;
     rightSeconds = 0;
+    leftStartDate = null;
+    rightStartDate = null;
     lastFeedingStartTime = null;
 
     bottleMl = 0;
@@ -2730,12 +2857,26 @@ modalSave.addEventListener('click', () => {
 
         if (currentTargetId === 'hour-left' || currentTargetId === 'hour-right' || currentTargetId === 'hour-bottle') {
             const oldTimeStr = targetEl.textContent;
+            const newTimeStr = `${formattedH}:${formattedM}`;
             if (oldTimeStr !== '--:--') {
                 const [oldH, oldM] = oldTimeStr.split(':').map(Number);
                 let diffMins = (h * 60 + m) - (oldH * 60 + oldM);
 
                 if (diffMins > 12 * 60) diffMins -= 24 * 60;
                 else if (diffMins < -12 * 60) diffMins += 24 * 60;
+
+                const newLogicalMins = (oldH * 60 + oldM) + diffMins;
+                if (currentTargetId === 'hour-left') {
+                    const baseKey = leftStartDate || inferDateKeyForTime(oldTimeStr);
+                    if (newLogicalMins < 0) leftStartDate = shiftDateKey(baseKey, -1);
+                    else if (newLogicalMins >= 24 * 60) leftStartDate = shiftDateKey(baseKey, 1);
+                    else leftStartDate = baseKey;
+                } else if (currentTargetId === 'hour-right') {
+                    const baseKey = rightStartDate || inferDateKeyForTime(oldTimeStr);
+                    if (newLogicalMins < 0) rightStartDate = shiftDateKey(baseKey, -1);
+                    else if (newLogicalMins >= 24 * 60) rightStartDate = shiftDateKey(baseKey, 1);
+                    else rightStartDate = baseKey;
+                }
 
                 const diffSeconds = diffMins * 60;
                 const maxNurseSeconds = CONFIG.app.maxNurseDurationMinutes * 60;
@@ -2761,6 +2902,9 @@ modalSave.addEventListener('click', () => {
                     }
                     timeRight.textContent = rightSeconds < 0 ? '00:00' : formatTime(rightSeconds);
                 }
+            } else {
+                if (currentTargetId === 'hour-left') leftStartDate = inferDateKeyForTime(newTimeStr);
+                else if (currentTargetId === 'hour-right') rightStartDate = inferDateKeyForTime(newTimeStr);
             }
         }
 
@@ -2768,29 +2912,24 @@ modalSave.addEventListener('click', () => {
 
         // Update the next feeding time calculation based on the earliest active timer
         if (currentTargetId === 'hour-left' || currentTargetId === 'hour-right' || currentTargetId === 'hour-bottle') {
-            let earliestStr = '23:59';
             const hl = document.getElementById('hour-left').textContent;
             const hr = document.getElementById('hour-right').textContent;
             const hb = document.getElementById('hour-bottle');
             const hbText = hb ? hb.textContent : '--:--';
-            
-            if (hl !== '--:--' && hl < earliestStr) earliestStr = hl;
-            if (hr !== '--:--' && hr < earliestStr) earliestStr = hr;
-            if (hbText !== '--:--' && hbText < earliestStr) earliestStr = hbText;
 
-            if (earliestStr !== '23:59') {
-                const now = new Date();
-                const [eh, em] = earliestStr.split(':').map(Number);
-                now.setHours(eh, em, 0, 0);
-                
-                if (lastFeedingStartTime && lastFeedingStartTime.getDate() !== now.getDate()) {
-                    now.setFullYear(lastFeedingStartTime.getFullYear(), lastFeedingStartTime.getMonth(), lastFeedingStartTime.getDate());
-                } else if (eh > new Date().getHours() + 12) {
-                    now.setDate(now.getDate() - 1);
-                }
+            const candidates = [];
+            if (hl !== '--:--') candidates.push(buildDateFromDayAndTime(leftStartDate || inferDateKeyForTime(hl), hl));
+            if (hr !== '--:--') candidates.push(buildDateFromDayAndTime(rightStartDate || inferDateKeyForTime(hr), hr));
+            if (hbText !== '--:--') candidates.push(buildDateFromDayAndTime(inferDateKeyForTime(hbText), hbText));
 
-                lastFeedingStartTime = now;
-                if (appSettings.autoNextFeeding !== false) countdownBaseTime = now;
+            if (candidates.length > 0) {
+                candidates.sort((a, b) => a - b);
+                const newest = candidates[candidates.length - 1];
+                const recentCandidates = candidates.filter(dt => (newest - dt) <= 12 * 60 * 60 * 1000);
+                const chosen = recentCandidates[0];
+
+                lastFeedingStartTime = chosen;
+                if (appSettings.autoNextFeeding !== false) countdownBaseTime = chosen;
                 updateNextFeedingTime();
             }
         }
